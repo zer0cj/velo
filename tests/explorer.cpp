@@ -27,7 +27,17 @@ LRESULT CALLBACK InspectContextMenu(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, U
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
+// Opening test folders adds them to Recent; put the user's list back however the run ends.
+struct RestoreRecentFolders {
+    std::vector<std::wstring> saved = LoadRecentFolders();
+    ~RestoreRecentFolders() {
+        for (int i = 0; i < 8; ++i)  // settings.cpp keeps eight recent folders
+            WriteSettingString(L"Recent", (L"Folder" + std::to_wstring(i)).c_str(),
+                i < static_cast<int>(saved.size()) ? saved[i] : L"");
+    }
+};
 int main() {
+    RestoreRecentFolders restoreRecent;
     OleInitialize(nullptr);
     try {
         Viewer v;
@@ -323,6 +333,53 @@ int main() {
             v.OnKeyDown(VK_SPACE); Check(v.animationPaused_, "Space pauses animation");
             v.OnKeyDown(VK_SPACE); v.TickGif();
             Check(!v.animationPaused_ && v.animationFrame_ == 0, "Space resumes completed animation from first frame");
+        }
+        {   // This PC lists drives and known folders; Alt+Up goes to the parent folder.
+            wchar_t windows[MAX_PATH]{};
+            GetWindowsDirectoryW(windows, MAX_PATH);
+            const std::wstring systemRoot(windows, 3);  // "C:\"
+            const auto places = ListPlaces();
+            Check(std::any_of(places.begin(), places.end(), [&](const Place& p) {
+                return p.kind == PlaceKind::Fixed && SamePath(p.path, systemRoot) &&
+                    p.label.ends_with(L"(" + systemRoot.substr(0, 2) + L")");
+            }), "This PC lists the system drive with its letter");
+            Check(std::any_of(places.begin(), places.end(), [](const Place& p) { return p.kind == PlaceKind::Pictures; }),
+                "This PC lists Pictures");
+            v.SetBrowse(true);
+            auto findRows = [&](int& section, int& drive) {
+                v.libRowsDirty_ = true;
+                v.EnsureLibraryRows();
+                section = drive = -1;
+                for (int i = 0; i < static_cast<int>(v.libRows_.size()); ++i) {
+                    const auto& r = v.libRows_[i];
+                    if (r.kind == RowKind::Section && r.label == L"THIS PC") section = i;
+                    if (r.kind == RowKind::Place && SamePath(r.path, systemRoot)) drive = i;
+                }
+            };
+            int section, drive;
+            findRows(section, drive);
+            Check(section >= 0 && drive > section, "folder panel shows This PC with the system drive");
+            Check(!v.libRows_[drive].active, "drive row is not highlighted while another folder is open");
+            v.libScroll_ = 0;
+            auto r = v.LibraryRowRect(drive);
+            v.libScroll_ = std::max(0.f, r.bottom - v.LibraryRect().bottom + 8);
+            r = v.LibraryRowRect(drive);
+            const auto click = MAKELPARAM(static_cast<int>((r.left + r.right) / 2), static_cast<int>((r.top + r.bottom) / 2));
+            v.OnLButtonDown(MK_LBUTTON, click);
+            v.OnLButtonUp(click);
+            Check(SamePath(v.dir_, systemRoot) && SamePath(v.treeDir_, systemRoot), "clicking a drive opens its root");
+            findRows(section, drive);
+            Check(drive >= 0 && v.libRows_[drive].active, "the open drive is highlighted");
+            v.WndProc(WM_SYSKEYDOWN, VK_UP, 0);
+            Check(SamePath(v.dir_, systemRoot), "Alt+Up at a drive root stays put");
+            v.Open(newFolder);
+            v.SetBrowse(false);
+            v.WndProc(WM_SYSKEYDOWN, VK_UP, 0);
+            Check(SamePath(v.dir_, DirOf(newFolder)) && v.browse_, "Alt+Up opens the parent folder in the explorer");
+            v.OpenDialog(Dialog::Settings);
+            v.WndProc(WM_SYSKEYDOWN, VK_UP, 0);
+            Check(SamePath(v.dir_, DirOf(newFolder)), "Alt+Up is ignored while a dialog is open");
+            v.CloseDialog();
         }
         v.scanner_.Stop(); v.decoder_.Stop();
         DestroyWindow(v.hwnd_);

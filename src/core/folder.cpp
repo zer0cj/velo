@@ -1,5 +1,7 @@
 #include "folder.h"
 
+#include <knownfolders.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 
 namespace {
@@ -118,6 +120,46 @@ std::vector<std::wstring> ListSubfolders(const std::wstring& dir)
     std::sort(names.begin(), names.end(),
               [](const std::wstring& a, const std::wstring& b) { return StrCmpLogicalW(a.c_str(), b.c_str()) < 0; });
     return names;
+}
+
+std::vector<Place> ListPlaces()
+{
+    std::vector<Place> places;
+    const struct { PlaceKind kind; const KNOWNFOLDERID& id; const wchar_t* label; } known[] = {
+        { PlaceKind::Desktop, FOLDERID_Desktop, L"Desktop" },
+        { PlaceKind::Downloads, FOLDERID_Downloads, L"Downloads" },
+        { PlaceKind::Pictures, FOLDERID_Pictures, L"Pictures" },
+    };
+    for (const auto& k : known) {
+        PWSTR path = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(k.id, KF_FLAG_DONT_VERIFY, nullptr, &path))) {
+            const DWORD attributes = GetFileAttributesW(path);
+            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+                places.push_back({ k.kind, k.label, path });
+        }
+        CoTaskMemFree(path);
+    }
+
+    wchar_t drives[512] = {};
+    const DWORD length = GetLogicalDriveStringsW(ARRAYSIZE(drives), drives);
+    if (length == 0 || length >= ARRAYSIZE(drives)) return places;
+    for (const wchar_t* root = drives; *root; root += wcslen(root) + 1) {
+        const std::wstring letter = std::wstring(root, 2);  // "C:"
+        switch (GetDriveTypeW(root)) {
+        case DRIVE_FIXED:
+        case DRIVE_RAMDISK: {
+            wchar_t name[MAX_PATH + 1] = {};
+            GetVolumeInformationW(root, name, ARRAYSIZE(name), nullptr, nullptr, nullptr, nullptr, 0);
+            places.push_back({ PlaceKind::Fixed, std::wstring(*name ? name : L"Local Disk") + L" (" + letter + L")", root });
+            break;
+        }
+        case DRIVE_REMOVABLE: places.push_back({ PlaceKind::Removable, L"Removable drive (" + letter + L")", root }); break;
+        case DRIVE_REMOTE: places.push_back({ PlaceKind::Network, L"Network drive (" + letter + L")", root }); break;
+        case DRIVE_CDROM: places.push_back({ PlaceKind::Optical, L"CD/DVD drive (" + letter + L")", root }); break;
+        default: break;  // no root directory or unknown
+        }
+    }
+    return places;
 }
 
 int IndexOfName(const std::vector<std::wstring>& names, const std::wstring& name)
