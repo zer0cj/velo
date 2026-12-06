@@ -1,0 +1,27 @@
+# Build products, test fixtures, and downloaded installer tools
+/build/
+/out/
+/velo.zip
+/.local-archive/
+
+# Alternate local snapshots; preserve locally, exclude from the public source
+* (1).*
+
+# Local editor and OS files
+.vs/
+.vscode/
+desktop.ini
+Thumbs.db
+.DS_Store
+__pycache__/
+*.pyc
+*.user
+*.suo
+
+# Local credentials and signing material
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key

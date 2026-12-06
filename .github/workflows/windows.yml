@@ -1,0 +1,22 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build x64 Release
+        shell: pwsh
+        run: ./build.ps1
+      - name: Run integration suites
+        shell: pwsh
+        run: ./tools/test-workspace.ps1
