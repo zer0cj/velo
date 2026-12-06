@@ -20,6 +20,7 @@
 #include <dwmapi.h>
 #include <dwrite_3.h>
 #include <dxgi1_2.h>
+#include <dbt.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -92,10 +93,17 @@ const wchar_t kGlyphFolder[] = L"\xE8B7";
 const wchar_t kGlyphFolderOpen[] = L"\xE838";
 const wchar_t kGlyphRecent[] = L"\xE81C";
 const wchar_t kGlyphWarning[] = L"\xE7BA";
+const wchar_t kGlyphDesktop[] = L"\xE7F4";
+const wchar_t kGlyphDownloads[] = L"\xE896";
+const wchar_t kGlyphPictures[] = L"\xE8B9";
+const wchar_t kGlyphDrive[] = L"\xEDA2";
+const wchar_t kGlyphUsb[] = L"\xE88E";
+const wchar_t kGlyphNetworkDrive[] = L"\xE8CE";
+const wchar_t kGlyphDisc[] = L"\xE958";
 
 enum class Cmd {
     None, Edit, RotateLeft, RotateRight, ZoomFit, ZoomActual, FullScreen, Rename, Export, Print, ShowInFolder,
-    Favorite, Library, Open, Settings, Delete
+    Favorite, Library, Open, OpenFolder, Settings, Delete
 };
 
 struct MenuItem {
@@ -124,6 +132,7 @@ const MenuItem kMenu[] = {
     { Cmd::Library, L"\xE8F1", nullptr, L"Tab", false },
     { Cmd::None, nullptr, nullptr, nullptr, false },
     { Cmd::Open, L"\xE8E5", L"Open\x2026", L"Ctrl+O", false },
+    { Cmd::OpenFolder, kGlyphFolder, L"Open folder\x2026", L"Ctrl+Shift+O", false },
     { Cmd::Settings, L"\xE713", L"Settings", L"Ctrl+,", false },
     { Cmd::None, nullptr, nullptr, nullptr, false },
     { Cmd::Delete, L"\xE74D", nullptr, L"Del", false },
@@ -199,7 +208,7 @@ struct Thumb {
     bool failed = false;
 };
 
-enum class RowKind { Section, Favorites, Recent, Folder, Document };
+enum class RowKind { Section, Favorites, Recent, Place, Folder, Document };
 
 struct LibRow {
     RowKind kind;
@@ -366,7 +375,8 @@ private:
     bool OpenDropped(const std::vector<std::wstring>& paths);
     DWORD HandleFileDrag(const FileDragEvent& event, bool commit);
     void StartImageDrag();
-    void ShowOpenDialog();
+    void ShowOpenDialog(bool folders);  // an image, or with folders a folder (shown in the explorer)
+    void OpenParentFolder();            // Alt+Up
     void ShowContextMenu(LPARAM position);
     void CopySelection();
     void PasteInto(const std::wstring& directory);
@@ -1769,6 +1779,15 @@ void Viewer::EnsureLibraryRows()
         libRows_.insert(libRows_.end(), recent.begin(), recent.end());
     }
 
+    libRows_.push_back({ RowKind::Section, L"THIS PC" });
+    for (const Place& place : ListPlaces()) {
+        static const wchar_t* const glyphs[] = { kGlyphDesktop, kGlyphDownloads, kGlyphPictures, kGlyphDrive,
+                                                 kGlyphUsb, kGlyphNetworkDrive, kGlyphDisc };  // PlaceKind order
+        static_assert(std::size(glyphs) == static_cast<size_t>(PlaceKind::Optical) + 1);
+        const bool open = collection_ == Collection::Folder && SamePath(place.path, treeDir_);
+        libRows_.push_back({ RowKind::Place, place.label, place.path, 0, open, glyphs[static_cast<int>(place.kind)] });
+    }
+
     if (treeDir_.empty()) return;
     libRows_.push_back({ RowKind::Section, L"FOLDERS" });
     const bool inFolder = collection_ == Collection::Folder;
@@ -2166,6 +2185,17 @@ LRESULT Viewer::WndProc(UINT msg, WPARAM wp, LPARAM lp)
         if (wp == VK_RETURN) {  // Alt+Enter
             ToggleFullscreen();
             return 0;
+        }
+        if (wp == VK_UP && dialog_ == Dialog::None && comparison_.empty()) {  // Alt+Up, as in File Explorer
+            SetMenuOpen(false);
+            OpenParentFolder();
+            return 0;
+        }
+        break;
+    case WM_DEVICECHANGE:  // a drive was added or removed: refresh This PC
+        if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
+            libRowsDirty_ = true;
+            Invalidate();
         }
         break;
     case WM_TIMER:
@@ -2781,7 +2811,7 @@ bool Viewer::OnKeyDown(WPARAM key)
         case 'C': if (browse_) CopySelection(); return true;
         case 'V': if (browse_) PasteInto(collection_ == Collection::Folder ? dir_ : L""); return true;
         case 'R': Rotate(!shift); return true;
-        case 'O': ShowOpenDialog(); return true;
+        case 'O': ShowOpenDialog(shift); return true;
         case 'A': SelectAll(); return true;
         case 'S': Execute(Cmd::Export); return true;
         case 'P': Execute(Cmd::Print); return true;
@@ -2914,7 +2944,7 @@ DWORD Viewer::HandleFileDrag(const FileDragEvent& event, bool commit)
     std::wstring destination;
     if (row >= 0) {
         const auto& item = libRows_[static_cast<size_t>(row)];
-        if (item.kind == RowKind::Folder || item.kind == RowKind::Recent) destination = item.path;
+        if (item.kind == RowKind::Folder || item.kind == RowKind::Recent || item.kind == RowKind::Place) destination = item.path;
     }
     if (dropFolderRow_ != (destination.empty() ? -1 : row)) {
         dropFolderRow_ = destination.empty() ? -1 : row; Invalidate();
@@ -2974,12 +3004,18 @@ bool Viewer::OpenDropped(const std::vector<std::wstring>& paths)
     return true;
 }
 
-void Viewer::ShowOpenDialog()
+void Viewer::ShowOpenDialog(bool folders)
 {
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return;
-    const COMDLG_FILTERSPEC filters[] = { { L"Images", OpenDialogPattern() }, { L"All files", L"*.*" } };
-    dialog->SetFileTypes(ARRAYSIZE(filters), filters);
+    if (folders) {
+        FILEOPENDIALOGOPTIONS options = 0;
+        dialog->GetOptions(&options);
+        dialog->SetOptions(options | FOS_PICKFOLDERS);
+    } else {
+        const COMDLG_FILTERSPEC filters[] = { { L"Images", OpenDialogPattern() }, { L"All files", L"*.*" } };
+        dialog->SetFileTypes(ARRAYSIZE(filters), filters);
+    }
     const std::wstring start = dir_.empty() ? treeDir_ : dir_;
     if (!start.empty()) {
         ComPtr<IShellItem> folder;
@@ -2993,7 +3029,19 @@ void Viewer::ShowOpenDialog()
         const std::wstring chosen = path;
         CoTaskMemFree(path);
         Open(chosen);
+        if (folders) SetBrowse(true);
     }
+}
+
+void Viewer::OpenParentFolder()
+{
+    const std::wstring from = collection_ == Collection::Folder && !dir_.empty() ? dir_ : treeDir_;
+    const std::wstring parent = DirOf(from);
+    if (from.empty() || parent.empty() || SamePath(parent, from)) return;  // already at a drive root
+    const DWORD attributes = GetFileAttributesW(parent.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return;  // e.g. \\server above a share
+    Open(parent);
+    SetBrowse(true);
 }
 
 void Viewer::SetItems(std::vector<std::wstring> items)
@@ -3790,7 +3838,8 @@ void Viewer::Execute(Cmd cmd)
     case Cmd::FullScreen: ToggleFullscreen(); break;
     case Cmd::Favorite: ToggleFavorite(); break;
     case Cmd::Library: SetBrowse(!browse_); break;
-    case Cmd::Open: ShowOpenDialog(); break;
+    case Cmd::Open: ShowOpenDialog(false); break;
+    case Cmd::OpenFolder: ShowOpenDialog(true); break;
     case Cmd::ShowInFolder: OpenContainingFolder(PathAt(index_)); break;
     case Cmd::Delete: DeleteSelectedOrCurrent(); break;
     case Cmd::None: break;

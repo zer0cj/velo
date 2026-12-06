@@ -26,6 +26,17 @@ void SortPaths(std::vector<std::wstring>& paths, SortOrder order);
 std::vector<std::wstring> ListSubfolders(const std::wstring& dir);  // names, sorted, no hidden/system
 int IndexOfName(const std::vector<std::wstring>& names, const std::wstring& name);
 
+// "This PC" in the folder panel: Desktop, Downloads and Pictures, then every drive.
+enum class PlaceKind { Desktop, Downloads, Pictures, Fixed, Removable, Network, Optical };
+struct Place {
+    PlaceKind kind;
+    std::wstring label;  // "Pictures", "OS (C:)", "Removable drive (E:)"
+    std::wstring path;   // "C:\Users\me\Pictures", "C:\"
+};
+// Only fixed drives are asked for their volume label: asking an empty card
+// reader or a disconnected network drive can block for seconds.
+std::vector<Place> ListPlaces();
+
 // Posts WM_APP_FOLDER_CHANGED when files in the folder are added, removed,
 // renamed, or written.
 class FolderWatcher {

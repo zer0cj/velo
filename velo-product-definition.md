@@ -6,7 +6,7 @@ The sections below describe the product target, not a guarantee that every liste
 
 | Area | Current status |
 |---|---|
-| Explorer workflow | Implemented: thumbnail grid, multi-selection, resizable folders/info/preview panels, context menus, new folders/text documents, batch rename and editing. |
+| Explorer workflow | Implemented: thumbnail grid, multi-selection, resizable folders/info/preview panels, context menus, new folders/text documents, batch rename and editing. The folder panel lists This PC (Desktop, Downloads, Pictures and every drive); Ctrl+Shift+O opens a folder and Alt+Up its parent. |
 | Drag and drop | Added in 0.2.2: drag selected image thumbnails onto a folder in the left panel to copy; Shift-drag moves. Targets highlight; collisions receive new names. Incoming local images/folders work in viewer and editor; multiple images become a selection/batch. Editor drops preserve unsaved work. Shell drag-out is enabled. Folder reparenting and virtual attachments are not implemented. |
 | Practical editing | Implemented: crop/straighten/rotate/flip, light/color controls, resize, undo/redo, hold-to-compare and channel inspection. Batch crop is intentionally disabled. |
 | Color and precision | Implemented: embedded RGB profile conversion, monitor-profile presentation, 16-bit editor input/output for PNG/TIFF, linear-light exposure, tagged sRGB exports. Explorer exports now also retain 16-bit channels for PNG/TIFF. |
@@ -120,7 +120,7 @@ The compact floating VELO control expands to reveal a short action menu. Common 
 
 The viewer also supports zoom-to-fit, actual-size viewing, and basic image information. Controls should not permanently cover important parts of the photo; the user can dismiss the expanded menu and return to the minimal view.
 
-Shortcuts: **E** opens Edit mode, **F2** renames, **Ctrl + S** resizes or exports a copy, **Ctrl + P** prints, **Ctrl + ,** opens Settings. Rename, export and settings open as small glass dialogs over the image; **Esc** or a click outside closes them.
+Shortcuts: **E** opens Edit mode, **F2** renames, **Ctrl + S** resizes or exports a copy, **Ctrl + P** prints, **Ctrl + ,** opens Settings, **Ctrl + O** opens an image, **Ctrl + Shift + O** opens a folder in Explorer, and **Alt + Up** goes to the parent folder. Rename, export and settings open as small glass dialogs over the image; **Esc** or a click outside closes them.
 
 - **Rename** applies to the current image. The name is selected without its extension, as in File Explorer. Velo refuses names Windows can't use, names already taken, and extensions that aren't images (renaming never converts a file). A pending rotation is saved under the old name first.
 - **Resize or export** saves a copy, never replacing the original. Formats: JPEG (quality Best / High / Medium / Small), PNG and TIFF. Size is the long edge: Original, 3840, 2560, 1920, 1280 or a custom value; images are never enlarged. Copies are converted to sRGB with the rotation applied to the pixels. For JPEG and TIFF, the date taken, camera and exposure details and copyright are kept; location and other metadata are left out, since copies are usually made for sharing. With a selection, Velo asks for a folder and numbers any name that's taken. Export runs in the background; the last choices are remembered.
@@ -168,6 +168,7 @@ The library is intentionally small:
 
 - **Folders**: a folder tree read directly from disk. Opening a folder starts browsing immediately; nothing is imported.
 - **Recent folders**: a short list of recently opened folders.
+- **This PC**: Desktop, Downloads, Pictures and every drive (internal, removable, network and optical), so any folder on the PC is a click or two away. The list updates when a drive is connected or removed. Only internal drives are asked for their names; the others show their type and letter, because querying an empty card reader or a disconnected network drive can stall.
 - **Favorites**: images the user has marked as favorites. This is the only information Velo stores about the user's photos.
 
 Velo stores favorites as a small list of file paths alongside its settings. It does not create a database or search index, and it does not modify the image files. If a favorite is moved or deleted outside Velo, it is removed from the list or shown as missing; Velo does not search the disk to find it.
