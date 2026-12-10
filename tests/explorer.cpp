@@ -27,7 +27,17 @@ LRESULT CALLBACK InspectContextMenu(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, U
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
+// Opening test folders adds them to Recent; put the user's list back however the run ends.
+struct RestoreRecentFolders {
+    std::vector<std::wstring> saved = LoadRecentFolders();
+    ~RestoreRecentFolders() {
+        for (int i = 0; i < 8; ++i)  // settings.cpp keeps eight recent folders
+            WriteSettingString(L"Recent", (L"Folder" + std::to_wstring(i)).c_str(),
+                i < static_cast<int>(saved.size()) ? saved[i] : L"");
+    }
+};
 int main() {
+    RestoreRecentFolders restoreRecent;
     OleInitialize(nullptr);
     try {
         Viewer v;
@@ -370,6 +380,48 @@ int main() {
             v.OnKeyDown(VK_SPACE); Check(v.animationPaused_, "Space pauses animation");
             v.OnKeyDown(VK_SPACE); v.TickGif();
             Check(!v.animationPaused_ && v.animationFrame_ == 0, "Space resumes completed animation from first frame");
+        }
+        {   // This PC lists every drive by name and letter; Alt+Up goes to the parent folder.
+            wchar_t windows[MAX_PATH]{};
+            GetWindowsDirectoryW(windows, MAX_PATH);
+            const std::wstring systemRoot(windows, 3);  // "C:\"
+            v.SetBrowse(true);
+            auto driveRow = [&] {
+                v.libRowsDirty_ = true;
+                v.EnsureLibraryRows();
+                for (int i = 0; i < static_cast<int>(v.libRows_.size()); ++i) {
+                    const auto& r = v.libRows_[i];
+                    if (r.kind == RowKind::Folder && r.depth == 0 && SamePath(r.path, systemRoot)) return i;
+                }
+                return -1;
+            };
+            int drive = driveRow();
+            Check(drive >= 0 && v.libRows_[drive].label.ends_with(L"(" + systemRoot.substr(0, 2) + L")"),
+                "This PC lists the system drive with its name and letter");
+            Check(!v.libRows_[drive].active, "drive row is not highlighted while another folder is open");
+            v.libScroll_ = 0;
+            auto r = v.LibraryRowRect(drive);
+            v.libScroll_ = std::max(0.f, r.bottom - v.LibraryRect().bottom + 8);
+            r = v.LibraryRowRect(drive);
+            const auto click = MAKELPARAM(static_cast<int>(r.right - 20), static_cast<int>((r.top + r.bottom) / 2));
+            v.OnLButtonDown(MK_LBUTTON, click);
+            v.OnLButtonUp(click);
+            Check(SamePath(v.dir_, systemRoot) && SamePath(v.treeDir_, systemRoot), "clicking a drive opens its root");
+            drive = driveRow();
+            Check(drive >= 0 && v.libRows_[drive].active, "the open drive is highlighted");
+            v.WndProc(WM_SYSKEYDOWN, VK_UP, 0);
+            Check(SamePath(v.dir_, systemRoot), "Alt+Up at a drive root stays put");
+            v.Open(newFolder);
+            v.SetBrowse(false);
+            v.WndProc(WM_SYSKEYDOWN, VK_UP, 0);
+            Check(SamePath(v.dir_, DirOf(newFolder)) && v.browse_, "Alt+Up opens the parent folder in the explorer");
+            v.OpenDialog(Dialog::Settings);
+            v.WndProc(WM_SYSKEYDOWN, VK_UP, 0);
+            Check(SamePath(v.dir_, DirOf(newFolder)), "Alt+Up is ignored while a dialog is open");
+            v.CloseDialog();
+            v.driveNames_[L'Q'] = L"stale";
+            v.WndProc(WM_DEVICECHANGE, DBT_DEVICEARRIVAL, 0);
+            Check(v.libRowsDirty_ && v.driveNames_.empty(), "connecting a drive refreshes the folder tree");
         }
         v.scanner_.Stop(); v.decoder_.Stop();
         DestroyWindow(v.hwnd_);

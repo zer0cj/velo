@@ -10,6 +10,12 @@ pixels = bytes([80, 140, 220]) * 200 * 200
 photo.write_bytes(struct.pack('<2sIHHI', b'BM', 54 + len(pixels), 0, 0, 54) +
                  struct.pack('<IiiHHIIiiII', 40, 200, 200, 1, 24, 0, len(pixels), 0, 0, 0, 0) + pixels)
 (folder / 'second.bmp').write_bytes(photo.read_bytes())
+# The app reads the user's real settings. Run against a known layout (default
+# panels, a normal window, Explorer left open last time) and put theirs back after.
+settings = pathlib.Path(os.environ['APPDATA']) / 'Velo' / 'settings.ini'
+saved_settings = settings.read_bytes() if settings.exists() else None
+settings.parent.mkdir(exist_ok=True)
+settings.write_text('[View]\nLibrary=1\n[Associations]\nDontAsk=1\n', encoding='ascii')
 u = c.WinDLL('user32', use_last_error=True)
 u.SetProcessDPIAware()
 u.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
@@ -96,3 +102,7 @@ finally:
     if viewer:
         u.SendMessageW(viewer, 0x10, 0, 0)
     process.wait(timeout=10)
+    if saved_settings is None:
+        settings.unlink(missing_ok=True)
+    else:
+        settings.write_bytes(saved_settings)
