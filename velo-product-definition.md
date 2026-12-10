@@ -49,7 +49,7 @@ Quick View is the default mode and the main reason to use Velo. It opens an imag
 - **Right Arrow** opens the next supported image in the current folder.
 - **Mouse wheel** moves through images one at a time. Scrolling down advances; scrolling up goes back. The direction should be consistent and configurable if user feedback calls for it.
 - Navigation follows the current folder's displayed sort order. The initial default is filename order; the user can choose another sort order.
-- When the user opens one image from File Explorer, Velo treats its containing folder as the browsing set.
+- When the user opens one image from File Explorer, Velo treats its containing folder as the browsing set. An image opened from File Explorer or the desktop always starts in Quick View, even if Explorer was open last time; opening a folder reopens Explorer if it was left open.
 - Navigation does not wrap from the last image to the first unless the user enables looping.
 - The current image remains visible while the next image is decoded. Velo should avoid blank flashes during navigation.
 
@@ -120,7 +120,7 @@ The compact floating VELO control expands to reveal a short action menu. Common 
 
 The viewer also supports zoom-to-fit, actual-size viewing, and basic image information. Controls should not permanently cover important parts of the photo; the user can dismiss the expanded menu and return to the minimal view.
 
-Shortcuts: **E** opens Edit mode, **F2** renames, **Ctrl + S** resizes or exports a copy, **Ctrl + P** prints, **Ctrl + ,** opens Settings. Rename, export and settings open as small glass dialogs over the image; **Esc** or a click outside closes them.
+A small **Edit** button in Quick View's top bar, beside the window buttons, opens the image in Quick edit (Edit mode). Shortcuts: **E** opens Edit mode, **F2** renames, **Ctrl + S** resizes or exports a copy, **Ctrl + P** prints, **Ctrl + ,** opens Settings. Rename, export and settings open as small glass dialogs over the image; **Esc** or a click outside closes them.
 
 - **Rename** applies to the current image. The name is selected without its extension, as in File Explorer. Velo refuses names Windows can't use, names already taken, and extensions that aren't images (renaming never converts a file). A pending rotation is saved under the old name first.
 - **Resize or export** saves a copy, never replacing the original. Formats: JPEG (quality Best / High / Medium / Small), PNG and TIFF. Size is the long edge: Original, 3840, 2560, 1920, 1280 or a custom value; images are never enlarged. Copies are converted to sRGB with the rotation applied to the pixels. For JPEG and TIFF, the date taken, camera and exposure details and copyright are kept; location and other metadata are left out, since copies are usually made for sharing. With a selection, Velo asks for a folder and numbers any name that's taken. Export runs in the background; the last choices are remembered.
@@ -162,7 +162,9 @@ Shortcuts: **E** opens Edit mode, **F2** renames, **Ctrl + S** resizes or export
 
 ### Light library
 
-Quick View has two states. The default is **minimal**: the photo and the small VELO control. Double-clicking the photo, pressing **Tab**, or choosing **Open explorer** switches to **Explorer**, which shows a thumbnail grid, folder navigation, selection details, and batch actions. Pressing Tab again returns to the photo.
+Quick View has two states. The default is **minimal**: the photo, the small VELO control and the Edit button. Double-clicking the photo, pressing **Tab**, or choosing **Open explorer** switches to **Explorer**, which shows a thumbnail grid, a folder tree, selection details, and batch actions. Pressing Tab again returns to the photo.
+
+The flow runs Quick View → Quick edit → Explorer: Quick edit's top bar has a small **Explorer** button that closes Quick edit (asking about unsaved edits first) and shows the same image in Explorer. It reuses the open Velo window when there is one, otherwise it starts Velo in Explorer.
 
 The library is intentionally small:
 
@@ -265,11 +267,13 @@ Velo is succeeding when a user can open a folder, move through images with the a
 
 ### Explorer and batch workflow
 
-Double-clicking the photo in Quick View opens Explorer in the same window. Tab also switches between Explorer and Quick View. Explorer shows a scrolling grid of uncropped thumbnails and filenames, with folder navigation, selection details, and visible Edit, Rename, Save / resize, Select all and View photo actions. Ctrl-click toggles images, Shift-click selects a range, and Ctrl+A selects the folder.
+Double-clicking the photo in Quick View opens Explorer in the same window. Tab also switches between Explorer and Quick View. Explorer shows a scrolling grid of uncropped thumbnails and filenames, with a folder tree, selection details, and visible Edit, Rename, Save / resize, Select all and View photo actions. Ctrl-click toggles images, Shift-click selects a range, and Ctrl+A selects the folder.
 
 Edit opens the selected images in one editing session. For multiple images, light/color adjustments and the resize setting apply to the whole selection; the first image previews the shared settings. Save copies writes numbered, non-overwriting edited copies beside the originals. Save as chooses an output folder. Batch work runs one image at a time and reports failures while continuing with the remaining images. Cropping and straightening remain individual-image operations. Double-clicking an Explorer thumbnail opens that image in Edit mode.
 
 Rename supports patterns containing {n} (001, 002, ...) and optionally {name} (the original stem). It previews names, keeps extensions, checks the entire plan for collisions, and never replaces existing files. Save / resize uses the existing batch exporter with format, quality, size and destination choices.
+
+The left panel holds Favorites, Recent folders and a folder tree: **Places** (Desktop, Pictures, Downloads, Documents) and **This PC** (every drive). Chevrons expand and collapse any folder without leaving the current one; clicking a folder opens it. The open folder's branch is expanded and scrolled into view, starting from the place that holds it, or else from its drive.
 
 Explorer panel dividers are draggable: the vertical dividers resize the folder and info/preview columns while the image grid takes the remaining space. The horizontal divider adjusts the info/preview height split. Overflowing image details scroll with the mouse wheel. Divider positions are remembered, and double-clicking a divider restores its default position. Panels retain minimum sizes, and sidebars hide automatically in narrow windows.
 

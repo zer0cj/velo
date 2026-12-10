@@ -60,7 +60,7 @@ const wchar_t* const kAspectNames[kAspectCount] = { L"Free", L"Original", L"1:1"
 const wchar_t* const kChannelNames[] = { L"Color", L"R", L"G", L"B", L"A" };
 
 enum Id : int {
-    kIdNone = 0, kIdVelo, kIdMin, kIdMax, kIdClose,
+    kIdNone = 0, kIdVelo, kIdMin, kIdMax, kIdClose, kIdExplorer,
     kIdChannel = 10,
     kIdUndo = 20, kIdRedo, kIdCompare, kIdSave,
     kIdTool = 30,
@@ -272,6 +272,8 @@ private:
 
     bool saving_ = false;
     bool closeAfterSave_ = false;
+    bool exploreOnClose_ = false;  // the Explorer button: hand the image to Velo's Explorer once closed
+    void OpenExplorer();
     EditState savingState_;
     std::wstring saveTarget_;
     std::vector<std::wstring> batchPaths_;
@@ -430,7 +432,7 @@ void Editor::OnDecoded()
             RequestClose();
             return;
         }
-        closeAfterSave_ = false;
+        closeAfterSave_ = exploreOnClose_ = false;
     }
     UpdateTitle();
     Invalidate();
@@ -873,6 +875,9 @@ std::vector<Item> Editor::BuildUi()
     rightButton(K::Button, kIdCompare, L"\xE7B3", L"Compare", ready && tool_ != Tool::Crop, compare_);
     rightButton(K::Button, kIdRedo, L"\xE7A6", L"", !redo_.empty());
     rightButton(K::Button, kIdUndo, L"\xE7A7", L"Undo", !undo_.empty());
+    x -= 8;
+    // Up a level, to the full Explorer and its folders.
+    rightButton(K::Button, kIdExplorer, L"\xE8F1", L"Explorer", !path_.empty() && !batchActive_ && !batchRestore_);
     x -= 8;
     // Channel view.
     float segWidth = 0;
@@ -1602,6 +1607,7 @@ LRESULT Editor::Proc(UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd_, kTimerAnim);
         decoder_.Stop();
         if (saveThread_.joinable()) saveThread_.join();
+        if (exploreOnClose_) OpenExplorer();
         PostQuitMessage(0);
         return 0;
     }
@@ -1882,6 +1888,11 @@ void Editor::Click(int id)
     EditState s = state_;
     switch (id) {
     case kIdVelo: SetMenuOpen(!menuOpen_); break;
+    case kIdExplorer:
+        // Close Quick edit the usual way (asking about unsaved edits), then open Explorer.
+        exploreOnClose_ = true;
+        RequestClose();
+        break;
     case kIdUndo: Undo(); break;
     case kIdRedo: Redo(); break;
     case kIdSave: Save(false); break;
@@ -1927,6 +1938,7 @@ void Editor::Click(int id)
         break;
     case kIdPromptCancel:
         prompt_ = false;
+        exploreOnClose_ = false;
         Invalidate();
         break;
     }
@@ -2037,7 +2049,7 @@ void Editor::StartBatch(bool chooseFolder)
         ComPtr<IShellItem> result;
         PWSTR chosen = nullptr;
         if (FAILED(dialog->Show(hwnd_)) || FAILED(dialog->GetResult(&result)) ||
-            FAILED(result->GetDisplayName(SIGDN_FILESYSPATH, &chosen))) { closeAfterSave_ = false; return; }
+            FAILED(result->GetDisplayName(SIGDN_FILESYSPATH, &chosen))) { closeAfterSave_ = exploreOnClose_ = false; return; }
         batchFolder_ = chosen;
         CoTaskMemFree(chosen);
     }
@@ -2092,7 +2104,7 @@ void Editor::SaveOne(bool chooseName)
         PWSTR chosen = nullptr;
         if (FAILED(dialog->Show(hwnd_)) || FAILED(dialog->GetResult(&result)) ||
             FAILED(result->GetDisplayName(SIGDN_FILESYSPATH, &chosen))) {
-            closeAfterSave_ = false;
+            closeAfterSave_ = exploreOnClose_ = false;
             return;
         }
         target = chosen;
@@ -2103,7 +2115,7 @@ void Editor::SaveOne(bool chooseName)
     }
     if (_wcsicmp(target.c_str(), path_.c_str()) == 0) {
         ShowToast(L"Edit mode saves copies, so the original stays safe. Choose another name.");
-        closeAfterSave_ = false;
+        closeAfterSave_ = exploreOnClose_ = false;
         return;
     }
     std::vector<uint16_t> pixels;
@@ -2111,7 +2123,7 @@ void Editor::SaveOne(bool chooseName)
     std::wstring error;
     if (!RenderOutput(pixels, w, h, error)) {
         ShowToast(error);
-        closeAfterSave_ = false;
+        closeAfterSave_ = exploreOnClose_ = false;
         return;
     }
     saving_ = true;
@@ -2148,7 +2160,7 @@ void Editor::OnSaved(HRESULT hr)
     } else {
         ShowToast(L"Couldn't save " + FileNameOf(saveTarget_) + L". " + DescribeSaveError(hr, saveTarget_));
     }
-    closeAfterSave_ = false;
+    closeAfterSave_ = exploreOnClose_ = false;
     UpdateTitle();
     Invalidate();
 }
@@ -2172,6 +2184,39 @@ void Editor::RequestClose()
     }
     SavePlacement();
     DestroyWindow(hwnd_);
+}
+
+// Shows the image in Explorer: in the Velo window that's already open if there is
+// one (usually the one Quick edit came from), otherwise in a new Velo window.
+void Editor::OpenExplorer()
+{
+    exploreOnClose_ = false;
+    if (path_.empty()) return;
+    if (HWND viewer = FindWindowW(L"VeloViewer", nullptr)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(viewer, &pid);
+        AllowSetForegroundWindow(pid);
+        COPYDATASTRUCT data{ kCopyDataExplore, static_cast<DWORD>(path_.size() * sizeof(wchar_t)),
+                             const_cast<wchar_t*>(path_.data()) };
+        DWORD_PTR result = 0;
+        if (SendMessageTimeoutW(viewer, WM_COPYDATA, reinterpret_cast<WPARAM>(hwnd_), reinterpret_cast<LPARAM>(&data),
+                                SMTO_ABORTIFHUNG, 3000, &result) && result)
+            return;
+    }
+    wchar_t module[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, module, MAX_PATH);
+    const std::wstring velo = JoinPath(DirOf(module), L"Velo.exe");
+    std::wstring commandLine = L"\"" + velo + L"\" --explorer \"" + path_ + L"\"";
+    STARTUPINFOW si{ sizeof(si) };
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(velo.c_str(), commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        AllowSetForegroundWindow(pi.dwProcessId);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        MessageBoxW(nullptr, L"Couldn't open Explorer: Velo.exe isn't next to Velo Edit. Reinstalling Velo puts it back.",
+                    L"Velo Edit", MB_ICONWARNING);
+    }
 }
 
 bool Editor::OpenDropped(const std::vector<std::wstring>& paths)

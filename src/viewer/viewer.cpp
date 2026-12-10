@@ -131,7 +131,7 @@ const MenuItem kMenu[] = {
 constexpr int kMenuCount = static_cast<int>(std::size(kMenu));
 
 enum class Hot {
-    None, Velo, Minimize, Maximize, Close, Menu, BannerSet, BannerLater, BannerNever,
+    None, Velo, EditButton, Minimize, Maximize, Close, Menu, BannerSet, BannerLater, BannerNever,
     Thumb, WorkspaceAction, LibraryRow, DetailsFavorite, DetailsFolder, Dialog, Panel
 };
 
@@ -209,7 +209,28 @@ struct LibRow {
     bool active = false;
     const wchar_t* glyph = nullptr;
     std::wstring badge;
+    bool expandable = false;  // folder tree: draws a chevron that expands or collapses it
+    bool expanded = false;
 };
+
+constexpr float kTreeIndent = 12.f;
+constexpr float kTreeChevron = 16.f;
+
+// Case-insensitive key for a folder, without a trailing backslash (except "C:\").
+std::wstring FolderKey(std::wstring path)
+{
+    while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+    for (auto& ch : path) ch = static_cast<wchar_t>(std::towlower(ch));
+    return path;
+}
+
+// Whether `path` is `base` or inside it.
+bool IsWithin(const std::wstring& path, const std::wstring& base)
+{
+    const std::wstring p = FolderKey(path), b = FolderKey(base);
+    if (b.empty() || p.size() < b.size() || p.compare(0, b.size(), b) != 0) return false;
+    return p.size() == b.size() || b.back() == L'\\' || p[b.size()] == L'\\';
+}
 
 struct DetailsLayout {
     D2D1_RECT_F panel{}, label{}, name{}, meta{}, favorite{}, grid{}, folder{}, hint{}, preview{}, info{}, divider{};
@@ -338,6 +359,7 @@ private:
     D2D1_RECT_F BarRect() const;
     D2D1_RECT_F VeloRect() const;
     D2D1_RECT_F CaptionRect(int i) const;
+    D2D1_RECT_F EditButtonRect();  // Quick View's Edit button; empty when it isn't shown
     D2D1_RECT_F MenuRect() const;
     D2D1_RECT_F MenuItemRect(int i) const;
     int MenuItemAt(D2D1_POINT_2F p) const;
@@ -522,6 +544,15 @@ private:
     std::vector<std::wstring> recent_;
     std::vector<LibRow> libRows_;
     bool libRowsDirty_ = true;
+    // Folder tree
+    struct Place { std::wstring label, path; const wchar_t* glyph; };
+    std::vector<Place> places_;            // Desktop, Pictures and so on; found once
+    std::set<std::wstring> expanded_;      // FolderKey()s of expanded tree folders
+    bool revealTree_ = false;              // scroll the open folder's row into view at the next rebuild
+    void LoadPlaces();
+    void RevealInTree(const std::wstring& dir);
+    void AddTreeRows(const std::wstring& path, const std::wstring& label, int depth, const wchar_t* glyph, int& budget);
+    D2D1_RECT_F LibraryChevronRect(int i);
 
     bool browse_ = false;
     float stripScroll_ = 0.f;
@@ -624,7 +655,11 @@ int Viewer::Run(HINSTANCE instance, const ViewerOptions& options, int show)
     favorites_.Load();
     recent_ = LoadRecentFolders();
     LoadPreferences();
-    browse_ = !benchStage_ && ReadSetting(L"View", L"Library", 0) != 0;
+    // An image opened from File Explorer or the desktop always starts in Quick View;
+    // only a folder (or nothing) reopens Explorer if it was left open last time.
+    const DWORD attributes = path.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(path.c_str());
+    const bool image = attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    browse_ = !benchStage_ && (options.explorer || (!image && ReadSetting(L"View", L"Library", 0) != 0));
 
     WNDCLASSEXW wc{ sizeof(wc) };
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
@@ -1118,9 +1153,20 @@ void Viewer::DrawBar(float alpha)
                   DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
+    // Quick View's Edit button, beside the window buttons: opens Quick edit.
+    const D2D1_RECT_F edit = EditButtonRect();
+    const bool hasEdit = edit.right > edit.left;
+    if (hasEdit) {
+        const bool hot = hot_ == Hot::EditButton;
+        FillRound(edit, 8, Color(0xFFFFFF, hot ? 0.14f : 0.07f));
+        DrawLabel(L"\xE70F", menuIconFormat_.Get(), { edit.left + 8, edit.top, edit.left + 26, edit.bottom }, Color(kChevron),
+                  DWRITE_TEXT_ALIGNMENT_CENTER);
+        DrawLabel(L"Edit", uiFormat_.Get(), { edit.left + 30, edit.top, edit.right - 6, edit.bottom }, Color(kInk));
+    }
+
     // Position, page and zoom on the right; collection / file name fills the middle.
     const std::wstring info = InfoText();
-    const float infoRight = CaptionRect(0).left - 12;
+    const float infoRight = (hasEdit ? edit.left : CaptionRect(0).left) - 12;
     const float infoWidth = info.empty() ? 0 : MeasureLabel(info, monoFormat_.Get()) + 2;
     if (!info.empty())
         DrawLabel(info, monoFormat_.Get(), { infoRight - infoWidth, bar.top, infoRight, bar.bottom }, Color(kMuted),
@@ -1240,7 +1286,16 @@ void Viewer::DrawLibrary()
         if (dropFolderRow_ == i) FillRound(r, 7, Color(kMint, 0.28f));
         else if (row.active) FillRound(r, 7, Color(0xFFFFFF, 0.11f));
         else if (hot) FillRound(r, 7, Color(0xFFFFFF, 0.07f));
-        const float indent = 12.f * row.depth;
+        float indent = kTreeIndent * row.depth;
+        if (row.kind == RowKind::Folder) {
+            // Tree rows keep a chevron column, so names line up whether or not they expand.
+            if (row.expandable) {
+                DrawLabel(row.expanded ? L"\xE70D" : L"\xE76C", iconFormat_.Get(),
+                          { r.left + indent, r.top, r.left + indent + kTreeChevron, r.bottom },
+                          Color(hot ? kInk : kDim), DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+            indent += kTreeChevron - 2;
+        }
         const D2D1_RECT_F icon{ r.left + 4 + indent, r.top, r.left + 24 + indent, r.bottom };
         DrawLabel(row.glyph ? row.glyph : L"", menuIconFormat_.Get(), icon, Color(row.active ? kMint : kMuted),
                   DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1521,6 +1576,16 @@ D2D1_RECT_F Viewer::CaptionRect(int i) const
     return { left, b.top + 4, left + kCaptionWidth, b.bottom - 4 };
 }
 
+D2D1_RECT_F Viewer::EditButtonRect()
+{
+    if (browse_ || !comparison_.empty() || !Enabled(Cmd::Edit)) return {};
+    const D2D1_RECT_F b = BarRect();
+    const float mid = (b.top + b.bottom) / 2;
+    const float right = CaptionRect(0).left - 8;
+    const float width = MeasureLabel(L"Edit", uiFormat_.Get()) + 46;
+    return { right - width, mid - 14, right, mid + 14 };
+}
+
 // Rows shrink a little in short windows so the whole menu stays on screen.
 float MenuRowHeight(float available)
 {
@@ -1769,53 +1834,38 @@ void Viewer::EnsureLibraryRows()
         libRows_.insert(libRows_.end(), recent.begin(), recent.end());
     }
 
-    if (treeDir_.empty()) return;
-    libRows_.push_back({ RowKind::Section, L"FOLDERS" });
+    // Folder tree: the usual places, then every drive. Any folder expands or
+    // collapses with its chevron; the open folder's branch is expanded for you.
     const bool inFolder = collection_ == Collection::Folder;
-    auto labelOf = [](const std::wstring& path) {
-        std::wstring name = FileNameOf(path);
-        if (name.empty()) name = path;  // drive root, e.g. "D:\"
-        while (name.size() > 2 && (name.back() == L'\\' || name.back() == L'/')) name.pop_back();
-        return name;
-    };
-
-    // The folder, its parents (up to three), its siblings, and its subfolders.
-    std::vector<std::wstring> chain{ treeDir_ };
-    for (;;) {
-        const std::wstring parent = DirOf(chain.front());
-        const DWORD attributes = parent.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(parent.c_str());
-        if (parent.empty() || SamePath(parent, chain.front()) || attributes == INVALID_FILE_ATTRIBUTES ||
-            !(attributes & FILE_ATTRIBUTE_DIRECTORY))
-            break;
-        chain.insert(chain.begin(), parent);
+    LoadPlaces();
+    int budget = 4000;  // rows, so a huge expanded branch can't stall the window
+    if (!places_.empty()) {
+        libRows_.push_back({ RowKind::Section, L"PLACES" });
+        for (const auto& place : places_) AddTreeRows(place.path, place.label, 0, place.glyph, budget);
     }
-    const int ancestors = static_cast<int>(chain.size()) - 1;
-    const int shown = std::min(3, ancestors);
-    for (int i = ancestors - shown; i < ancestors; ++i)
-        libRows_.push_back({ RowKind::Folder, labelOf(chain[static_cast<size_t>(i)]), chain[static_cast<size_t>(i)],
-                             i - (ancestors - shown), false, kGlyphFolderOpen });
-
-    auto addCurrent = [&](int depth) {
-        libRows_.push_back({ RowKind::Folder, labelOf(treeDir_), treeDir_, depth, inFolder, kGlyphFolderOpen });
-        for (const auto& child : ListSubfolders(treeDir_))
-            libRows_.push_back({ RowKind::Folder, child, JoinPath(treeDir_, child), depth + 1, false, kGlyphFolder });
-    };
-    bool found = false;
-    if (ancestors > 0) {
-        const std::wstring& parent = chain[static_cast<size_t>(ancestors - 1)];
-        int count = 0;
-        for (const auto& sibling : ListSubfolders(parent)) {
-            if (++count > 400) break;
-            const std::wstring path = JoinPath(parent, sibling);
-            if (SamePath(path, treeDir_)) {
-                addCurrent(shown);
-                found = true;
-            } else {
-                libRows_.push_back({ RowKind::Folder, sibling, path, shown, false, kGlyphFolder });
-            }
+    libRows_.push_back({ RowKind::Section, L"THIS PC" });
+    const DWORD drives = GetLogicalDrives();
+    for (int d = 0; d < 26; ++d) {
+        if (!(drives & (1u << d))) continue;
+        const std::wstring root = std::wstring(1, static_cast<wchar_t>(L'A' + d)) + L":\\";
+        const UINT type = GetDriveTypeW(root.c_str());
+        if (type == DRIVE_NO_ROOT_DIR || type == DRIVE_UNKNOWN) continue;
+        const wchar_t* kind = type == DRIVE_REMOVABLE ? L"Removable" : type == DRIVE_REMOTE ? L"Network"
+                            : type == DRIVE_CDROM ? L"CD drive" : L"Local disk";
+        AddTreeRows(root, std::wstring(kind) + L" (" + root.substr(0, 2) + L")", 0, L"\xEDA2", budget);
+    }
+    if (revealTree_) {
+        revealTree_ = false;
+        for (int i = 0; i < static_cast<int>(libRows_.size()); ++i) {
+            if (!libRows_[static_cast<size_t>(i)].active) continue;
+            float y = 8;
+            for (int j = 0; j < i; ++j) y += libRows_[static_cast<size_t>(j)].kind == RowKind::Section ? kSectionHeight : kRowHeight;
+            const D2D1_RECT_F panel = LibraryRect();
+            const float view = panel.bottom - panel.top;
+            if (y + kRowHeight > libScroll_ + view - 8 || y < libScroll_) libScroll_ = std::max(0.f, y - view / 3);
+            break;
         }
     }
-    if (!found) addCurrent(shown);
     // Text documents are available alongside folders without entering the photo grid.
     if (inFolder && !dir_.empty()) {
         WIN32_FIND_DATAW data{};
@@ -1833,6 +1883,68 @@ void Viewer::EnsureLibraryRows()
         for (const auto& name : documents)
             libRows_.push_back({ RowKind::Document, name, JoinPath(dir_, name), 0, false, L"\xE8A5" });
     }
+}
+
+void Viewer::LoadPlaces()
+{
+    if (!places_.empty()) return;
+    const struct { const KNOWNFOLDERID* id; const wchar_t* label; const wchar_t* glyph; } known[] = {
+        { &FOLDERID_Desktop, L"Desktop", L"\xE7F4" },
+        { &FOLDERID_Pictures, L"Pictures", L"\xE91B" },
+        { &FOLDERID_Downloads, L"Downloads", L"\xE896" },
+        { &FOLDERID_Documents, L"Documents", L"\xE8A5" },
+    };
+    for (const auto& k : known) {
+        PWSTR path = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(*k.id, KF_FLAG_DONT_VERIFY, nullptr, &path)) && path) {
+            const DWORD attributes = GetFileAttributesW(path);
+            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+                places_.push_back({ k.label, path, k.glyph });
+        }
+        CoTaskMemFree(path);
+    }
+}
+
+// Expands the tree down to `dir`: from the place that holds it if there is one,
+// otherwise from its drive.
+void Viewer::RevealInTree(const std::wstring& dir)
+{
+    if (dir.empty()) return;
+    LoadPlaces();
+    std::wstring top;
+    for (const auto& place : places_)
+        if (IsWithin(dir, place.path) && place.path.size() > top.size()) top = place.path;
+    std::wstring path = dir;
+    for (;;) {
+        expanded_.insert(FolderKey(path));
+        if (!top.empty() && SamePath(FolderKey(path), FolderKey(top))) break;
+        const std::wstring parent = DirOf(path);
+        if (parent.empty() || SamePath(FolderKey(parent), FolderKey(path))) break;
+        path = parent;
+    }
+    revealTree_ = true;
+    libRowsDirty_ = true;
+}
+
+void Viewer::AddTreeRows(const std::wstring& path, const std::wstring& label, int depth, const wchar_t* glyph, int& budget)
+{
+    if (--budget < 0) return;
+    const bool active = collection_ == Collection::Folder && !dir_.empty() && SamePath(FolderKey(path), FolderKey(dir_));
+    const bool expanded = expanded_.count(FolderKey(path)) != 0;
+    std::vector<std::wstring> children;
+    if (expanded) children = ListSubfolders(path);
+    LibRow row{ RowKind::Folder, label, path, depth, active, glyph ? glyph : active ? kGlyphFolderOpen : kGlyphFolder };
+    row.expanded = expanded;
+    row.expandable = !expanded || !children.empty();
+    libRows_.push_back(std::move(row));
+    for (const auto& child : children) AddTreeRows(JoinPath(path, child), child, depth + 1, nullptr, budget);
+}
+
+D2D1_RECT_F Viewer::LibraryChevronRect(int i)
+{
+    const D2D1_RECT_F r = LibraryRowRect(i);
+    const float left = r.left + kTreeIndent * libRows_[static_cast<size_t>(i)].depth;
+    return { left, r.top, left + kTreeChevron + 2, r.bottom };
 }
 
 float Viewer::LibraryContentHeight()
@@ -1904,6 +2016,7 @@ Hot Viewer::HitUi(D2D1_POINT_2F p, int* index)
         return *index >= 0 ? Hot::Menu : Hot::Panel;
     }
     if (Contains(VeloRect(), p)) return Hot::Velo;
+    if (Contains(EditButtonRect(), p)) return Hot::EditButton;
     if (bannerVisible_) {
         if (Contains(BannerButtonRect(0), p)) return Hot::BannerSet;
         if (Contains(BannerButtonRect(1), p)) return Hot::BannerLater;
@@ -2122,6 +2235,25 @@ LRESULT Viewer::WndProc(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONUP:
         OnLButtonUp(lp);
         return 0;
+    case WM_COPYDATA: {
+        // Quick edit's Explorer button: show this image in Explorer, in this window.
+        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if (!data || data->dwData != kCopyDataExplore || !data->lpData || data->cbData < sizeof(wchar_t) ||
+            data->cbData > 32768 * sizeof(wchar_t))
+            return FALSE;
+        const std::wstring path(static_cast<const wchar_t*>(data->lpData), data->cbData / sizeof(wchar_t));
+        if (dialog_ != Dialog::None) CloseDialog();
+        SetMenuOpen(false);
+        comparison_.clear();
+        if (const int i = IndexOfPath(path); i >= 0) GoTo(i);
+        else Open(path);
+        SetBrowse(true);
+        EnsureCurrentVisible();
+        if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+        SetForegroundWindow(hwnd_);
+        Invalidate();
+        return TRUE;
+    }
     case WM_LBUTTONDBLCLK: {
         POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         if (const int split = SplitterAt(ToDip(pt))) {
@@ -2146,6 +2278,7 @@ LRESULT Viewer::WndProc(UINT msg, WPARAM wp, LPARAM lp)
             const float height = (e->orient.SwapsAxes() ? e->storedW : e->storedH) * k;
             if (Contains({ center_.x - width / 2, center_.y - height / 2,
                            center_.x + width / 2, center_.y + height / 2 }, ToDip(pt))) {
+                // Double-clicking the photo opens Explorer around it, in this window.
                 dragging_ = false;
                 if (GetCapture() == hwnd_) ReleaseCapture();
                 SetBrowse(true);
@@ -2295,7 +2428,7 @@ LRESULT Viewer::HitTest(LPARAM lp)
         if (Contains(CaptionRect(0), p)) return HTMINBUTTON;
         if (Contains(CaptionRect(1), p)) return HTMAXBUTTON;  // also gives Windows 11 snap layouts
         if (Contains(CaptionRect(2), p)) return HTCLOSE;
-        if (Contains(VeloRect(), p)) return HTCLIENT;
+        if (Contains(VeloRect(), p) || Contains(EditButtonRect(), p)) return HTCLIENT;
         return fullscreen_ ? HTCLIENT : HTCAPTION;
     }
     return HTCLIENT;
@@ -2397,6 +2530,9 @@ void Viewer::OnLButtonDown(WPARAM wp, LPARAM lp)
     case Hot::Velo:
         SetMenuOpen(true);
         return;
+    case Hot::EditButton:
+        Execute(Cmd::Edit);
+        return;
     case Hot::BannerSet:
         awaitingSettings_ = true;
         OpenDefaultAppsSettings();
@@ -2424,6 +2560,14 @@ void Viewer::OnLButtonDown(WPARAM wp, LPARAM lp)
         return;
     case Hot::LibraryRow: {
         const LibRow row = libRows_[static_cast<size_t>(index)];
+        if (row.kind == RowKind::Folder && row.expandable && Contains(LibraryChevronRect(index), p)) {
+            const std::wstring key = FolderKey(row.path);
+            if (row.expanded) expanded_.erase(key);
+            else expanded_.insert(key);
+            libRowsDirty_ = true;
+            Invalidate();
+            return;
+        }
         if (row.kind == RowKind::Favorites) OpenFavorites();
         else if (row.kind == RowKind::Document) ShellExecuteW(hwnd_, L"open", row.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         else if (!row.path.empty() && !(row.active && collection_ == Collection::Folder)) Open(row.path);
@@ -2962,6 +3106,7 @@ bool Viewer::OpenDropped(const std::vector<std::wstring>& paths)
     collection_ = Collection::Dropped;
     dir_.clear();
     treeDir_ = DirOf(images.front());
+    RevealInTree(treeDir_);
     libRowsDirty_ = true;
     selected_.clear(); thumbCache_.clear();
     stripScroll_ = libScroll_ = 0;
@@ -3029,6 +3174,7 @@ void Viewer::SetFolder(const std::wstring& dir, const std::wstring& select)
         collection_ = Collection::Folder;
         dir_ = dir;
         treeDir_ = dir;
+        RevealInTree(dir);
         watcher_.Start(dir_, hwnd_);
         if (!benchStage_) {
             AddRecentFolder(dir_);

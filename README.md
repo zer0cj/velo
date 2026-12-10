@@ -2,7 +2,7 @@
 
 Velo is a native Windows image viewer and practical photo editor written in C++20. Browse a folder, compare images, and launch a separate editor when you need it.
 
-Version 0.3.0 is an early release. Compatibility and performance across real camera files and physical displays still need broader testing.
+Version 0.3.1 is an early release. Compatibility and performance across real camera files and physical displays still need broader testing.
 
 ## Features
 
@@ -64,7 +64,7 @@ Install Inno Setup 6, then run:
 .\build.ps1 -Installer
 ```
 
-This creates `build/installer/VeloSetup-0.3.0.exe` and its SHA-256 checksum. The installer is x64 and installs machine-wide, requesting administrator permission. Packaging does not sign the executable. ARM64 is currently a source-build option, not an installer target.
+This creates `build/installer/VeloSetup-0.3.1.exe` and its SHA-256 checksum. The installer is x64 and installs machine-wide, requesting administrator permission. Packaging does not sign the executable. ARM64 is currently a source-build option, not an installer target.
 
 ## Contributing
 

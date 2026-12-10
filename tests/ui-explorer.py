@@ -46,10 +46,13 @@ process = subprocess.Popen([str(root / 'x64/Release/Velo.exe'), str(photo)], sta
 viewer = editor = None
 try:
     viewer = wait_for(lambda: next((h for h, p, t in windows() if p == process.pid and 'Velo' in t), None))
-    u.SetWindowPos(viewer, None, 0, 0, 1280, 800, 6)
+    scale = u.GetDpiForWindow(viewer) / 96  # the action positions below are in 96-DPI units
+    u.SetWindowPos(viewer, None, 0, 0, int(1280 * scale), int(800 * scale), 6)
     time.sleep(2)
+    # An image always opens in Quick View, even if Explorer was open last time.
     if any(h == viewer and 'Explorer' in t for h, p, t in windows()):
-        u.SendMessageW(viewer, 0x100, 9, 0)
+        raise RuntimeError('opening an image should start in Quick View, not Explorer')
+    print('PASS: an opened image starts in Quick View')
     rect = w.RECT()
     u.GetClientRect(viewer, c.byref(rect))
     point = (rect.right // 2) | ((rect.bottom // 2) << 16)
@@ -75,6 +78,18 @@ try:
     action(0)
     editor = wait_for(lambda: next((h for h, p, t in windows() if p != process.pid and 'Velo Edit' in t and '2 selected images' in t), None))
     print('PASS: Select all and Edit launch one shared session for both images')
+    u.SendMessageW(editor, 0x10, 0, 0)
+    editor = None
+    # Quick edit's Explorer button hands its image to this window (WM_COPYDATA).
+    u.SendMessageW(viewer, 0x100, 9, 0)
+    wait_for(lambda: any(h == viewer and t.endswith(' - Velo') for h, p, t in windows()))
+    class COPYDATASTRUCT(c.Structure):
+        _fields_ = [('dwData', c.c_size_t), ('cbData', w.DWORD), ('lpData', c.c_void_p)]
+    target = c.create_unicode_buffer(str(folder / 'second.bmp'))
+    data = COPYDATASTRUCT(0x56455850, len(str(folder / 'second.bmp')) * 2, c.cast(target, c.c_void_p))
+    u.SendMessageW(viewer, 0x4A, 0, c.addressof(data))
+    wait_for(lambda: any(h == viewer and 'Explorer' in t for h, p, t in windows()))
+    print('PASS: Quick edit hands its image back to Explorer in the same window')
 finally:
     if editor:
         u.SendMessageW(editor, 0x10, 0, 0)

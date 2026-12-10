@@ -33,6 +33,10 @@ constexpr UINT WM_APP_THUMBS = WM_APP + 5;
 constexpr UINT WM_APP_FOLDER_LISTED = WM_APP + 7;
 constexpr UINT WM_APP_EXPORT_DONE = WM_APP + 6;
 
+// Quick edit hands an image to an open viewer with WM_COPYDATA: this tag, and the
+// image's full path (UTF-16, no terminator). The viewer shows it in Explorer.
+constexpr ULONG_PTR kCopyDataExplore = 0x56455850;  // 'VEXP'
+
 // One of the eight EXIF orientations, as a 2x2 matrix that maps stored pixel
 // coordinates (centred on the image) to display coordinates (y points down):
 //   x' = a*x + b*y,  y' = c*x + d*y

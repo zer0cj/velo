@@ -78,7 +78,9 @@ private:
 int ReadExifOrientation(IWICBitmapFrameDecode* frame);
 // The embedded colour profile if it describes an RGB space other than plain
 // sRGB (so the caller should convert to sRGB), or null.
-ComPtr<IWICColorContext> SourceProfile(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame);
+// `unusable` is set when the file has an RGB profile that Windows can't apply;
+// null is returned then too, so the pixels are treated as sRGB.
+ComPtr<IWICColorContext> SourceProfile(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame, bool* unusable = nullptr);
 UINT BitsPerPixel(IWICImagingFactory* factory, REFWICPixelFormatGUID format);
 std::wstring DescribeDecodeError(HRESULT hr, const std::wstring& path);
 

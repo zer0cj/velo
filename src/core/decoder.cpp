@@ -14,10 +14,27 @@ std::wstring KeyOf(const DecodeRequest& r)
     return r.path + L"|" + std::to_wstring(r.page) + (r.full ? L"|full" : L"") + (r.highPrecision ? L"|16" : L"") + (r.animation ? L"|anim" : L"");
 }
 
+// Windows' colour engine refuses some valid profiles (for example ICC v4.4
+// profiles written by LittleCMS). Converting one pixel shows whether it can use
+// this one, so an unusable profile costs the colour conversion, not the image.
+bool ProfileUsable(IWICImagingFactory* factory, IWICColorContext* profile)
+{
+    ComPtr<IWICColorContext> srgb;
+    ComPtr<IWICColorTransform> transform;
+    ComPtr<IWICBitmap> pixel;
+    BYTE in[4] = { 128, 128, 128, 255 }, out[4] = {};
+    return SUCCEEDED(factory->CreateColorContext(&srgb)) && SUCCEEDED(srgb->InitializeFromExifColorSpace(1)) &&
+        SUCCEEDED(factory->CreateBitmapFromMemory(1, 1, GUID_WICPixelFormat32bppBGRA, 4, 4, in, &pixel)) &&
+        SUCCEEDED(factory->CreateColorTransformer(&transform)) &&
+        SUCCEEDED(transform->Initialize(pixel.Get(), profile, srgb.Get(), GUID_WICPixelFormat32bppBGRA)) &&
+        SUCCEEDED(transform->CopyPixels(nullptr, 4, 4, out));
+}
+
 }  // namespace
 
-ComPtr<IWICColorContext> SourceProfile(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame)
+ComPtr<IWICColorContext> SourceProfile(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame, bool* unusable)
 {
+    if (unusable) *unusable = false;
     UINT count = 0;
     if (FAILED(frame->GetColorContexts(0, nullptr, &count)) || count == 0) return nullptr;
 
@@ -38,7 +55,10 @@ ComPtr<IWICColorContext> SourceProfile(IWICImagingFactory* factory, IWICBitmapFr
             if (FAILED(contexts[i]->GetProfileBytes(0, nullptr, &size)) || size < 20) continue;
             std::vector<BYTE> bytes(size);
             if (FAILED(contexts[i]->GetProfileBytes(size, bytes.data(), &size))) continue;
-            if (memcmp(bytes.data() + 16, "RGB ", 4) == 0) return contexts[i];
+            if (memcmp(bytes.data() + 16, "RGB ", 4) != 0) continue;
+            if (ProfileUsable(factory, contexts[i].Get())) return contexts[i];
+            if (unusable) *unusable = true;
+            return nullptr;  // shown as sRGB rather than not at all
         }
     }
     // Embedded ICC takes precedence over an EXIF sRGB declaration.
@@ -175,8 +195,11 @@ HRESULT Decode(IWICImagingFactory* f, const DecodeRequest& r, DecodeResult& out)
     out.orient = Orient::FromExif(ReadExifOrientation(frame.Get()));
     if (r.metadata) {
         out.info = ReadPhotoInfo(frame.Get());
-        auto profile = SourceProfile(f, frame.Get());
-        out.info.color = profile ? L"ICC / EXIF to sRGB" : L"sRGB (tagged or assumed)";
+        bool unusable = false;
+        auto profile = SourceProfile(f, frame.Get(), &unusable);
+        out.info.color = profile ? L"ICC / EXIF to sRGB"
+                       : unusable ? L"Embedded profile unsupported by Windows; shown as sRGB"
+                       : L"sRGB (tagged or assumed)";
         WICPixelFormatGUID format{};
         if (SUCCEEDED(frame->GetPixelFormat(&format))) {
             const UINT bits = BitsPerPixel(f, format);

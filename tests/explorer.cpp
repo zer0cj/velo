@@ -59,8 +59,15 @@ int main() {
         const auto c = v.ClientDip();
         v.center_ = { c.width / 2, c.height / 2 };
         const LPARAM point = MAKELPARAM(static_cast<int>(v.center_.x), static_cast<int>(v.center_.y));
+        const auto edit = v.EditButtonRect();
+        int hotIndex = -1;
+        Check(edit.right > edit.left && edit.left > v.VeloRect().right && edit.right <= v.CaptionRect(0).left,
+            "quick view shows a small Edit button in the top bar");
+        Check(v.HitUi({ (edit.left + edit.right) / 2, (edit.top + edit.bottom) / 2 }, &hotIndex) == Hot::EditButton,
+            "Edit button is clickable");
         v.WndProc(WM_LBUTTONDBLCLK, MK_LBUTTON, point);
         Check(v.browse_, "photo double-click opens explorer in the same window");
+        Check(v.EditButtonRect().right <= v.EditButtonRect().left, "explorer uses its own Edit action instead");
         for (int width : {600, 900, 1280}) {
             SetWindowPos(v.hwnd_, nullptr, 0, 0, width, 800, SWP_NOMOVE | SWP_NOZORDER);
             v.stripScroll_ = 0;
@@ -217,6 +224,17 @@ int main() {
             "delete recycles test file or leaves it intact when recycling is unavailable");
         v.SetBrowse(false);
         Check(!v.browse_ && v.selected_.empty(), "View photo returns to quick view");
+        {
+            // Quick edit's Explorer button hands the image back to this window.
+            const std::wstring target = v.PathAt(3);
+            COPYDATASTRUCT data{ kCopyDataExplore, static_cast<DWORD>(target.size() * sizeof(wchar_t)),
+                                 const_cast<wchar_t*>(target.data()) };
+            Check(v.WndProc(WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data)) == TRUE && v.browse_ && v.index_ == 3,
+                "Quick edit's Explorer button opens Explorer on the same image");
+            COPYDATASTRUCT other{ 1, data.cbData, data.lpData };
+            Check(v.WndProc(WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&other)) == FALSE, "unrelated copy data ignored");
+            v.SetBrowse(false);
+        }
         const auto sourceDir = v.dir_;
         const auto dragA = JoinPath(sourceDir, L"Drag A.png"), dragB = JoinPath(sourceDir, L"Drag B.png");
         for (const auto& path : {dragA, dragB})
@@ -226,6 +244,35 @@ int main() {
         Check(v.browse_ && v.items_.size() == 2 && v.selected_.size() == 2, "drop opens deduplicated selected explorer collection");
         Check(!v.OpenDropped({document}), "unsupported document drop rejected");
         Check(v.OpenDropped({sourceDir}), "folder drop opens explorer");
+        {
+            // The folder tree: places and drives, expanded down to the open folder.
+            v.EnsureLibraryRows();
+            auto rowOf = [&](const std::wstring& path) {
+                for (int i = 0; i < static_cast<int>(v.libRows_.size()); ++i)
+                    if (v.libRows_[i].kind == RowKind::Folder && SamePath(v.libRows_[i].path, path)) return i;
+                return -1;
+            };
+            const std::wstring drive = sourceDir.substr(0, 3);
+            const int driveRow = rowOf(drive), openRow = rowOf(sourceDir), parentRow = rowOf(DirOf(sourceDir));
+            Check(driveRow >= 0 && v.libRows_[driveRow].depth == 0, "folder tree lists drives at the top level");
+            Check(openRow > driveRow && v.libRows_[openRow].active && v.libRows_[openRow].expanded,
+                "open folder is revealed and expanded in the tree");
+            Check(parentRow >= 0 && v.libRows_[parentRow].expanded && v.libRows_[openRow].depth == v.libRows_[parentRow].depth + 1,
+                "tree nests folders under their parents");
+            Check(rowOf(newFolder) > openRow, "subfolders listed under the open folder");
+            v.libScroll_ = 0;
+            const auto rowRect = v.LibraryRowRect(parentRow), panel = v.LibraryRect();
+            v.libScroll_ = std::max(0.f, rowRect.top - panel.top - 40);
+            const auto c2 = v.LibraryChevronRect(parentRow);
+            const LPARAM at = MAKELPARAM(static_cast<int>((c2.left + c2.right) / 2), static_cast<int>((c2.top + c2.bottom) / 2));
+            v.OnLButtonDown(0, at); v.OnLButtonUp(at);
+            v.EnsureLibraryRows();
+            Check(rowOf(sourceDir) < 0 && !v.libRows_[rowOf(DirOf(sourceDir))].expanded, "chevron collapses a folder");
+            Check(SamePath(v.dir_, sourceDir), "collapsing doesn't change the open folder");
+            v.OnLButtonDown(0, at); v.OnLButtonUp(at);
+            v.EnsureLibraryRows();
+            Check(rowOf(sourceDir) >= 0 && rowOf(newFolder) >= 0, "chevron expands it again");
+        }
         v.selected_ = {dragA, dragB};
         const int dragIndex = v.IndexOfPath(dragA);
         const auto thumb = v.ThumbRect(dragIndex);

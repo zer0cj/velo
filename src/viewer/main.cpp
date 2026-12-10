@@ -15,7 +15,7 @@ std::wstring FullPath(const wchar_t* arg)
 
 }  // namespace
 
-// Usage: Velo.exe [image-or-folder]
+// Usage: Velo.exe [--explorer] [image-or-folder]
 //        Velo.exe --benchmark <results-file> <image>
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
@@ -26,6 +26,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         if (argc > 2 && _wcsicmp(argv[1], L"--benchmark") == 0) {
             options.benchmarkFile = FullPath(argv[2]);
             i = 3;
+        } else if (argc > 1 && _wcsicmp(argv[1], L"--explorer") == 0) {
+            options.explorer = true;
+            i = 2;
         }
         if (i < argc) options.path = FullPath(argv[i]);
         LocalFree(argv);
